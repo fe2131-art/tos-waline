@@ -1,0 +1,249 @@
+version: "3.8"
+
+services:
+  __APP_ID__:
+    # Waline comment system, packaged
+    # from the upstream author's
+    # lizheming/waline Docker Hub
+    # image, pinned to the 1.43.9 tag
+    # for amd64 and arm64 (verified
+    # from the Docker Hub API), not
+    # latest. Waline is GPL-2.0
+    # licensed (see
+    # upstream-LICENSE.txt) and the
+    # Waline name is a trademark of
+    # its owner (see the .lang,
+    # disclosed in all 26 languages).
+    # One container, one published
+    # port, no external database: the
+    # embedded SQLite database lives
+    # in the app data folder below.
+    image: lizheming/waline:1.43.9
+    container_name: __APP_ID__
+    restart: unless-stopped
+    # Comment API and management UI
+    # (port 8360 inside the
+    # container) at <NAS>:18525; open
+    # <NAS>:18525/ui to log in and
+    # manage comments, and point the
+    # Waline client on your website
+    # at this server. Traffic is
+    # plain unencrypted HTTP; keep
+    # it on a trusted LAN or put it
+    # behind an HTTPS reverse proxy
+    # before embedding it in a public
+    # website, and never expose the
+    # plain HTTP port directly to
+    # the internet.
+    ports:
+      - "18525:8360"
+    # App data folder: the SQLite
+    # database (waline.sqlite) with
+    # comments, users and counters,
+    # the generated JWT signing
+    # token (jwt-token.txt, mode
+    # 600) and the generated initial
+    # administrator credentials
+    # (initial-credentials.txt, mode
+    # 600) all live under /app/data.
+    # Back the whole folder up;
+    # deleting it deletes the
+    # comments, accounts and secrets
+    # in it, and anyone who can read
+    # the folder can read them.
+    volumes:
+      - /Volume1/DockerAppData/__APP_ID__/data:/app/data
+    # Configuration by environment
+    # only; no fixed credentials are
+    # set here (the wrapper below
+    # generates the JWT token and
+    # the administrator password).
+    # AKISMET_KEY=false disables the
+    # upstream default Akismet
+    # antispam service, which would
+    # otherwise send commenter IP,
+    # nickname and comment text to
+    # Akismet with a shared public
+    # key; no SMTP, captcha or
+    # notification service is
+    # configured.
+    environment:
+      - TZ=${TZ:-Asia/Shanghai}
+      - no_proxy=127.0.0.1,localhost
+      - SQLITE_PATH=/app/data
+      - SQLITE_DB=waline
+      - AKISMET_KEY=false
+    # user: "1000:1000" is the node
+    # user of the upstream
+    # node:lts-slim base image,
+    # stated explicitly: the server
+    # never runs as root, so no root
+    # exemption is needed. No
+    # privileged mode, host
+    # networking or device access is
+    # needed.
+    user: "1000:1000"
+    # Third-party connection
+    # disclosure: the server itself
+    # sends no data to third parties
+    # in this package. Upstream
+    # would fetch the social-login
+    # service list from
+    # oauth.lithub.cc on every
+    # request and fail without it,
+    # so the wrapper answers that
+    # lookup from a loopback-only
+    # stub inside the container
+    # (127.0.0.1:18360, not
+    # published) and social login is
+    # disabled. The management UI
+    # and the example page load
+    # their JavaScript from
+    # unpkg.com in the visitor's
+    # browser, and comment avatars
+    # are loaded by the browser from
+    # seccdn.libravatar.org (or
+    # q1.qlogo.cn for QQ addresses)
+    # using a hash of the commenter
+    # email. Akismet is disabled
+    # above. No analytics or
+    # telemetry. Privacy: comments,
+    # commenter nicknames, emails,
+    # IP addresses and user agents,
+    # accounts, the JWT token and
+    # the initial administrator
+    # password live in the app data
+    # folder on this NAS.
+    # Entrypoint wrapper: upstream
+    # requires the SQLite template
+    # tables, a JWT_TOKEN and a
+    # first registered user (who
+    # becomes administrator), so on
+    # start the wrapper creates the
+    # upstream tables if missing,
+    # generates a random JWT signing
+    # token into data/jwt-token.txt
+    # (mode 600) and, only while no
+    # user exists, pre-creates the
+    # administrator account
+    # admin@example.com with a
+    # random password stored in
+    # data/initial-credentials.txt
+    # (mode 600), so no fixed
+    # default credential and no
+    # first-registration race
+    # remain. Log in at /ui with
+    # that file and change the email
+    # and password immediately.
+    # Later starts reuse both files
+    # and never reset the account.
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        node <<'NODE'
+        const fs = require('fs');
+        const crypto = require('crypto');
+        const { DatabaseSync } = require('node:sqlite');
+        fs.mkdirSync('/app/data', { recursive: true });
+        const db = new DatabaseSync('/app/data/waline.sqlite');
+        db.exec(`
+        CREATE TABLE IF NOT EXISTS "wl_Comment" (
+          "id" INTEGER, "user_id" INTEGER, "comment" TEXT,
+          "insertedAt" DATETIME DEFAULT (datetime('now', 'localtime')),
+          "ip" TEXT, "link" TEXT, "mail" TEXT, "nick" TEXT,
+          "rid" INTEGER, "pid" INTEGER, "sticky" NUMERIC,
+          "status" TEXT NOT NULL, "like" INTEGER, "ua" TEXT, "url" TEXT,
+          "createdAt" DATETIME DEFAULT (datetime('now', 'localtime')),
+          "updatedAt" DATETIME DEFAULT (datetime('now', 'localtime')),
+          PRIMARY KEY("id" AUTOINCREMENT));
+        CREATE INDEX IF NOT EXISTS "idx_comment_rid_url_status"
+          ON "wl_Comment" ("rid", "url", "status");
+        CREATE TABLE IF NOT EXISTS "wl_Counter" (
+          "id" INTEGER, "time" INTEGER,
+          "reaction0" INTEGER, "reaction1" INTEGER, "reaction2" INTEGER,
+          "reaction3" INTEGER, "reaction4" INTEGER, "reaction5" INTEGER,
+          "reaction6" INTEGER, "reaction7" INTEGER, "reaction8" INTEGER,
+          "url" TEXT,
+          "createdAt" DATETIME DEFAULT (datetime('now', 'localtime')),
+          "updatedAt" DATETIME DEFAULT (datetime('now', 'localtime')),
+          PRIMARY KEY("id" AUTOINCREMENT));
+        CREATE TABLE IF NOT EXISTS "wl_Users" (
+          "id" INTEGER,
+          "display_name" TEXT NOT NULL DEFAULT "",
+          "email" TEXT NOT NULL DEFAULT "",
+          "password" TEXT NOT NULL DEFAULT "",
+          "type" TEXT NOT NULL DEFAULT "",
+          "label" TEXT, "github" TEXT, "twitter" TEXT, "facebook" TEXT,
+          "google" TEXT, "weibo" TEXT, "qq" TEXT, "oidc" TEXT,
+          "huawei" TEXT, "2fa" TEXT, "avatar" TEXT, "url" TEXT,
+          "createdAt" DATETIME DEFAULT (datetime('now', 'localtime')),
+          "updatedAt" DATETIME DEFAULT (datetime('now', 'localtime')),
+          PRIMARY KEY("id" AUTOINCREMENT));
+        `);
+        const jwtFile = '/app/data/jwt-token.txt';
+        if (!fs.existsSync(jwtFile) ||
+            !fs.readFileSync(jwtFile, 'utf8').trim()) {
+          fs.writeFileSync(jwtFile,
+            crypto.randomBytes(32).toString('hex') + '\n',
+            { mode: 0o600 });
+        }
+        fs.chmodSync(jwtFile, 0o600);
+        const cred = '/app/data/initial-credentials.txt';
+        const count = Number(
+          db.prepare('SELECT COUNT(*) AS c FROM wl_Users').get().c);
+        if (count === 0) {
+          let pw = '';
+          if (fs.existsSync(cred)) {
+            const m = fs.readFileSync(cred, 'utf8')
+              .match(/^password: (.+)$/m);
+            if (m) pw = m[1].trim();
+          }
+          if (!pw) {
+            pw = crypto.randomBytes(16).toString('hex');
+            fs.writeFileSync(cred,
+              'email: admin@example.com\npassword: ' + pw + '\n',
+              { mode: 0o600 });
+          }
+          fs.chmodSync(cred, 0o600);
+          const { PasswordHash } = require('/app/node_modules/phpass');
+          const hash = new PasswordHash().hashPassword(pw);
+          db.prepare('INSERT INTO wl_Users ' +
+            '(display_name, email, password, type) VALUES (?, ?, ?, ?)')
+            .run('admin', 'admin@example.com', hash, 'administrator');
+        }
+        db.close();
+        NODE
+        if [ $? -ne 0 ]; then
+          echo "waline initialisation failed; refusing to start" >&2
+          exit 1
+        fi
+        JWT_TOKEN=$(cat /app/data/jwt-token.txt)
+        if [ -z "$JWT_TOKEN" ]; then
+          echo "JWT token file unreadable; refusing to start" >&2
+          exit 1
+        fi
+        export JWT_TOKEN
+        node -e "require('http').createServer((req,res)=>{res.writeHead(200,{'content-type':'application/json'});res.end(JSON.stringify({services:[]}));}).listen(18360,'127.0.0.1');" &
+        OAUTH_URL=http://127.0.0.1:18360
+        export OAUTH_URL
+        exec node vanilla.js
+    # Healthcheck: no curl or wget
+    # in the node slim image; probe
+    # the management UI on loopback
+    # with node itself (proxy
+    # variables cannot divert a
+    # direct http request).
+    # start_period covers first-start
+    # database creation.
+    healthcheck:
+      test: ["CMD", "node", "-e", "require('http').get('http://127.0.0.1:8360/ui',r=>process.exit(r.statusCode===200?0:1)).on('error',()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+
+x-app-meta:
+  web:
+    port: 18525
+    protocol: http
